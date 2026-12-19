@@ -159,15 +159,17 @@ def fan():
         return None
 
 
-FAN_FPS = 3                 # the little fan on the Fan card is redrawn this often by touch.py
+FAN_FPS = 7                 # the little fan on the Fan card is redrawn this often by touch.py
+FAN_MAX_RPM = 10300         # this fan flat out (full blur)
 _spin = {"angle": 0.0, "at": None}                       # at: where the icon is (canvas x, y, radius)
 
 
 def fan_icon(r, rpm):
     """The little fan, 2r x 2r. It turns a bit every time it's drawn, and the blades leave a
     fading trail: the faster the real fan, the longer the blur (none when it's stopped).
+    Pure black and white (the trail is a dot pattern), so the Kindle's fastest refresh can show it.
     (Steps past half a blade gap, 36 degrees, would look like it's going backwards.)"""
-    fast = min(1, (rpm or 0) / 8000)
+    fast = min(1, (rpm or 0) / FAN_MAX_RPM)
     if rpm:
         _spin["angle"] = (_spin["angle"] + 10 + 18 * fast) % 360
     k = 4                                                  # drawn 4x bigger, then shrunk: smooth edges
@@ -190,7 +192,8 @@ def fan_icon(r, rpm):
     d.ellipse((k, k, 2 * c - k, 2 * c - k), outline=0, width=2 * k)
     d.ellipse((c * 0.72, c * 0.72, c * 1.28, c * 1.28), fill=255)
     d.ellipse((c * 0.8, c * 0.8, c * 1.2, c * 1.2), fill=0)
-    return big.resize((2 * r, 2 * r), Image.LANCZOS)
+    import dither
+    return dither.bw(big.resize((2 * r, 2 * r), Image.LANCZOS)).convert("L")
 
 
 def throttled():

@@ -702,7 +702,7 @@ def spin_fan():
                 if render.ROTATE:
                     icon = icon.rotate(render.ROTATE_DEGREES, expand=True)
                 buf = io.BytesIO()
-                icon.save(buf, "PNG")
+                icon.convert("1").save(buf, "PNG")
                 px, py = doom.panel_xy((x, y, x + 2 * r, y + 2 * r), show.canvas_size())
                 with open(os.path.join(render.OUT_DIR, ".push.lock"), "w") as lock:
                     try:
@@ -710,7 +710,7 @@ def spin_fan():
                     except OSError:                      # a screen is being sent: skip this frame
                         time.sleep(0.05)
                         continue
-                    if showing() and not kin.show(buf.getvalue(), px, py, "GL16"):
+                    if showing() and not kin.show(buf.getvalue(), px, py, "A2"):
                         raise OSError("the connection closed")
             elif kin:
                 kin.close()
