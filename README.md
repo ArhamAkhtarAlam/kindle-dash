@@ -312,8 +312,8 @@ comes back afterwards. Needs kiosk mode on, otherwise the Kindle UI may draw ove
 <img src="docs/screens/stats.png" alt="Pi stats" width="560">
 
 `kindle stats`, or the menu's **Pi stats** button: a cleaner take on btop: big cards for CPU
-(with a bar per core), temperature (and any throttling or under-voltage), the fan if there is one (rpm, and PWM as a % of
-full power), memory and disk;
+(with a bar per core), temperature (and any throttling or under-voltage), the fan if there is one (rpm, PWM as a % of
+full power, and a little fan that turns with it), memory and disk;
 one-hour CPU and temperature graphs; whether the dashboard timer, tap listener, Tailscale and
 SSH are running, the Kindle's link and battery, and errors from the last hour (a status row at
 the top); and separate Download and Upload panels with live speed and a one-hour graph each. Readings are taken every second in the background (on any

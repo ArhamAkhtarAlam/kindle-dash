@@ -9,6 +9,7 @@ to install. While it's on screen, touch.py redraws it every REFRESH_SECONDS.
 
 import glob
 import json
+import math
 import os
 import shutil
 import socket
@@ -155,6 +156,30 @@ def fan():
             return rpm, int(f.read())
     except (OSError, ValueError):
         return None
+
+
+_spin = {"angle": 0.0}
+
+
+def _fan_icon(img, cx, cy, r, rpm):
+    """A little fan that turns a bit on every redraw, further the faster the real one spins.
+    (At one redraw a second, steps past half a blade gap, 36 degrees, would look backwards.)"""
+    if rpm:
+        _spin["angle"] = (_spin["angle"] + 12 + 20 * min(1, rpm / 8000)) % 360
+    k = 4                                                  # drawn 4x bigger, then shrunk: smooth edges
+    c, big = r * k, Image.new("L", (2 * r * k, 2 * r * k), 255)
+    d = ImageDraw.Draw(big)
+    d.ellipse((k, k, 2 * c - k, 2 * c - k), outline=0, width=2 * k)
+    at = lambda deg, rad: (c + rad * c * math.cos(math.radians(deg)), c + rad * c * math.sin(math.radians(deg)))
+    for b in range(5):
+        a = _spin["angle"] + b * 72
+        lead = [at(a + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(7)]      # swept-back blade
+        trail = [at(a + 44 + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(6, -1, -1)]
+        tip = [at(a + 30 + 44 * t / 6, 0.82) for t in range(1, 6)]
+        d.polygon(lead + tip + trail, fill=0)
+    d.ellipse((c * 0.72, c * 0.72, c * 1.28, c * 1.28), fill=255)
+    d.ellipse((c * 0.8, c * 0.8, c * 1.2, c * 1.2), fill=0)
+    img.paste(big.resize((2 * r, 2 * r), Image.LANCZOS), (int(cx - r), int(cy - r)))
 
 
 def throttled():
@@ -541,7 +566,9 @@ def _draw_overview(w, h):
     if blow:
         rpm, pwm = blow
         sub = "off" if not pwm else "NOT SPINNING!" if not rpm else "rpm  ·  PWM %.0f%%" % (100 * pwm / 255)
-        _card(d, boxes.pop(2), "Fan", "%d" % rpm, sub, pwm / 255)
+        fbox = boxes.pop(2)
+        _card(d, fbox, "Fan", "%d" % rpm, sub, pwm / 255)
+        _fan_icon(img, fbox[2] - 38, fbox[1] + 37, 25, rpm)
     _card(d, boxes[2], "Memory", "%.0f%%" % (100 * used / total),
           "%.1f of %.0f GB" % (used / 2 ** 30, total / 2 ** 30), used / total)
     _card(d, boxes[3], "Disk", "%.0f%%" % (100 * du.used / du.total),
