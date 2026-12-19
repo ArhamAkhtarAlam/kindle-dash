@@ -39,7 +39,7 @@ LOG_FILE = os.path.join(render.OUT_DIR, "doom.log")
 FB_FILE = "/dev/shm/kindle-doom.fb"
 KEYS_FILE = "/dev/shm/kindle-doom.keys"
 FBINK = "/mnt/us/libkh/bin/fbink"
-REMOTE = "/tmp/doom.png"                                 # Kindle's RAM disk
+REMOTE = "/tmp/kd-$$.png"                                # Kindle's RAM disk
 GAMMA = 0.75                                             # DOOM is dark; e-ink needs it lighter
 CLEAN_EVERY_SEC = 20                                     # a clean refresh of the picture (ghosting)
 FRAME_W, FRAME_H = 320, 200
@@ -228,8 +228,8 @@ class Kindle:
 
     LOOP = ("export PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH; "
             "while read n x y wave; do head -c $n > %s; "
-            "case $wave in FULL) f='-c -f';; A2) f='-W A2';; DU) f='-W DU';; GC16) f='-W GC16';; GL16) f='-W GL16';; *) f='';; esac; "
-            "%s -q $f -g file=%s,x=$x,y=$y >/dev/null 2>&1; echo ok; done" % (REMOTE, FBINK, REMOTE))
+            "case $wave in FULL) f='-c -f';; A2) f='-W A2';; DU) f='-W DU';; GC16) f='-W GC16';; GL16) f='-W GL16';; FLASH) f='-f -W GC16';; *) f='';; esac; "
+            "%s -q $f -g file=%s,x=$x,y=$y >/dev/null 2>&1; echo ok; done; rm -f %s" % (REMOTE, FBINK, REMOTE, REMOTE))
 
     def __init__(self, ip):
         self.proc = subprocess.Popen(["ssh"] + render.ssh_options() + ["root@" + ip, self.LOOP],

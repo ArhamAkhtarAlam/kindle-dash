@@ -50,6 +50,8 @@ image/text stays until you switch screens. Add --no-push to only
 prepare the image without sending it to the Kindle.
 """
 
+import contextlib
+import threading
 import json
 from datetime import datetime, timedelta
 import os
@@ -244,7 +246,13 @@ def current_image():
 
 def push_now(photo=False, quick=False, flash=False):
     """Send the current screen. quick = partial refresh, no flash (taps, Spotify, games...),
-    done directly from here for speed; flash = several full flashes (reminder shown/dismissed)."""
+    done directly from here for speed; flash = several full flashes (reminder shown/dismissed).
+    While a swipe is being handled (transition()), the new screen sweeps in instead."""
+    way = getattr(_moving, "way", None)
+    if way and not photo and not flash:
+        _moving.way = None                         # (one sweep per swipe)
+        if sweep(way, clean=not quick):
+            return 0
     if quick:
         return fast_push()
     if not photo and not flash:                    # screen switches: one clean flash, done here
@@ -252,6 +260,83 @@ def push_now(photo=False, quick=False, flash=False):
     script = os.path.join(render.BASE_DIR, "push.sh")
     mode = "--alert" if flash else "--photo" if photo else "--now"
     return subprocess.call([script, mode], stdin=subprocess.DEVNULL)   # it never reads input
+
+
+TRANSITIONS = True          # sweep screens in, in the direction of the swipe (from the tap listener)
+SWEEP_STRIPS = 14           # in this many strips (more = smoother, slower)
+_moving = threading.local()                        # .way: this thread's next push sweeps that way
+_sweeper = {"ip": None, "kin": None}
+
+
+@contextlib.contextmanager
+def transition(way):
+    """Pushes made inside (by this thread) sweep the new screen in: "down", "up", "left" (the way
+    the finger went: the next page comes in from the right) or "right"."""
+    _moving.way = way if TRANSITIONS else None
+    try:
+        yield
+    finally:
+        _moving.way = None
+
+
+def sweep(way, clean=False):
+    """Send the current screen strip by strip, the first where the swipe began. E-ink refreshes
+    many strips at once, so each starts as it arrives and the change rolls across the screen.
+    clean: every strip flashes (clears ghosting). False if it couldn't (push normally then)."""
+    import fcntl
+    import hashlib
+    import io
+    import doom
+    ip, _ = kindle.address()
+    if not ip:
+        return False
+    w, h = canvas_size()
+    if not clean and render.dark_mode():
+        clean = _count("quick") % render.DARK_QUICK_FULL_EVERY == 0
+    size = h if way in ("down", "up") else w
+    cuts = [round(size * k / SWEEP_STRIPS) for k in range(SWEEP_STRIPS + 1)]
+    spans = list(zip(cuts, cuts[1:]))
+    if way in ("up", "left"):
+        spans.reverse()
+    with open(os.path.join(render.OUT_DIR, ".push.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(current_image(), "rb") as f:
+                data = f.read()
+            panel = Image.open(io.BytesIO(data)).convert("L")
+            for attempt in (0, 1):                     # (a connection from earlier may have died)
+                try:
+                    if _sweeper["kin"] is None or _sweeper["ip"] != ip or _sweeper["kin"].proc.poll() is not None:
+                        _drop_sweeper()
+                        _sweeper.update(ip=ip, kin=doom.Kindle(ip))
+                    for a, b in spans:
+                        box = (0, a, w, b) if size == h else (a, 0, b, h)
+                        x, y = doom.panel_xy(box, (w, h))
+                        bw, bh = box[2] - box[0], box[3] - box[1]
+                        if render.ROTATE:
+                            bw, bh = bh, bw
+                        buf = io.BytesIO()
+                        panel.crop((x, y, x + bw, y + bh)).save(buf, "PNG", compress_level=1)
+                        if not _sweeper["kin"].show(buf.getvalue(), x, y, "FLASH" if clean else "GL16"):
+                            raise OSError("the connection closed")
+                    break
+                except OSError:
+                    _drop_sweeper()
+                    if attempt:
+                        raise
+            with open(os.path.join(render.OUT_DIR, ".last_push"), "w") as f:   # the timer won't resend it
+                f.write("%s %d\n" % (hashlib.sha1(data).hexdigest(), time.time()))
+            return True
+        except Exception as e:
+            render.log("transition failed, sending the whole screen: %s" % e)
+            return False
+
+
+def _drop_sweeper():
+    kin, _sweeper["kin"] = _sweeper["kin"], None
+    if kin:
+        kin.proc.kill()
+        kin.proc.wait()
 
 
 def push_spotify_progress(s):

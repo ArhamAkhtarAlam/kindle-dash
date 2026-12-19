@@ -395,6 +395,12 @@ Sim/venv/bin/python" mac/sim/screenshots.py`.
 
 ## Speed
 
+**Transitions**: swipes and the menu sweep the new screen in, the way your finger went (the menu
+rolls down and back up, pages come in from the side). The screen is sent as `SWEEP_STRIPS` (14) strips
+over one kept-open connection; e-ink refreshes many areas at once, so the change rolls across as
+they arrive, the first usually within 0.2 s of lifting your finger. Screen switches flash strip by strip,
+which clears ghosting. `TRANSITIONS = False` in `show.py` turns it off.
+
 Switching screens (the menu, or any `kindle …` command) draws and sends the screen from the
 same Python process, with one clean flash: about 0.6 s from tap to picture. (It used to go
 through `push.sh`, which starts Python five times: about 3 s.) The every-minute update still

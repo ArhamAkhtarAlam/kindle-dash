@@ -246,7 +246,36 @@ def double_tap(push=True):
     return "refresh"
 
 
+def _way(kind, sx, sy, ex, ey):
+    """Which way the new screen should sweep in for this gesture, or None (just appear)."""
+    dx, dy = ex - sx, ey - sy
+    if menu.is_open():                                 # the menu rolls up, showing what's under it
+        choice = menu.hit(sx, sy) if kind == "tap" else None
+        stays = isinstance(choice, tuple) or choice in ("weather", "back") or (kind == "tap" and not choice)
+        return None if stays or (kind == "swipe" and not -dy > abs(dx)) else "up"
+    screen = show.current_screen()
+    if kind == "tap":
+        return "left" if screen == "home" else None    # Home: the part you tapped opens
+    if abs(dx) > abs(dy):
+        return ("left" if dx < 0 else "right") if screen in ("slides", "feeds", "calendar", "stats") else None
+    return "down" if dy > 0 and screen not in ("draw", "mandel", "wmap") or \
+        (dy > 0 and sy <= show.canvas_size()[1] * SWIPE_TOP_BAND) else None
+
+
 def handle_gesture(kind, start, end, path=None, push=True):
+    """handle(), with whatever it shows sweeping in the way the finger went."""
+    layout = {"canvas": list(show.canvas_size()), "rotate": render.ROTATE, "degrees": render.ROTATE_DEGREES}
+    try:
+        way = _way(kind, *todo.panel_to_canvas(*raw_to_panel(*start), layout),
+                   *todo.panel_to_canvas(*raw_to_panel(*end), layout))
+    except Exception as e:                             # never let the eye candy break a tap
+        log("transition: %s" % e)
+        way = None
+    with show.transition(way):
+        return handle(kind, start, end, path, push)
+
+
+def handle(kind, start, end, path=None, push=True):
     """Route a finished touch. Any touch dismisses a showing reminder. With the menu open:
     tap a button to switch screens, tap below it or swipe up to close. Otherwise a swipe
     down from the top opens the menu and a tap ticks a to-do."""
@@ -407,8 +436,9 @@ def handle_gesture(kind, start, end, path=None, push=True):
     if screen == "stats" and sideways:                 # overview -> processes -> mirror (and back)
         page = health.next_page(1 if ex < sx else -1)  # swipe left = next, right = previous
         log("pi stats: %s" % page)
-        w_, h_ = show.canvas_size()
-        show.push_region(health.draw(w_, h_), (0, 0, w_, h_), wave="GL16")
+        show.refresh_screen(force=True, screen="stats")
+        if push:
+            show.push_now(quick=True)
         return "stats " + page
     hit_test = health.hit(sx, sy) if screen == "stats" and kind == "tap" else None
     if hit_test == "mirror:start":                     # the Kindle becomes the Pi's screen
