@@ -10,6 +10,7 @@ to install. While it's on screen, touch.py redraws it every REFRESH_SECONDS.
 import glob
 import json
 import math
+import re
 import os
 import shutil
 import socket
@@ -196,6 +197,118 @@ def fan_icon(r, rpm):
     return dither.bw(big.resize((2 * r, 2 * r), Image.LANCZOS)).convert("L")
 
 
+# ------------------------- temperature forecast ---------------------
+# Where the temperature goes if the load stays as it is: the chip warms quickly above the
+# heatsink (DIE_*), the heatsink slowly (SINK), losing heat to the room, more so with the fan on.
+# The numbers were fitted to this Pi (19 Dec 2026: full load with the fan off, quiet and flat out;
+# within about 1 degree). Two things change, so they're worked out from the last hour each time:
+# how warm the room is, and how hot the current work runs (two programs can both use "100%" CPU
+# but very different amounts of power).
+DIE_RISE, DIE_SECONDS, IDLE_POWER = 17.13, 3.9, 0.208    # degrees per unit of load (1 = all cores)
+SINK, LOSS, FAN_LOSS = 8.87, 0.0251, 0.0467
+FORECAST_MINUTES = 10
+FANCTL = "/usr/local/bin/fanctl.py"                      # the Pi's own fan controller, if it has one
+
+
+def _fan_rules():
+    """fanctl's settings while it's running (it speeds the fan up as it gets hot), else None."""
+    if subprocess.run(["pgrep", "-f", "fanctl[.]py"], capture_output=True).returncode != 0:
+        return None
+    try:
+        with open(FANCTL) as f:
+            found = dict(re.findall(r"^(TARGET_C|GRACE_S|BASE|STEP|MAX|HOT_C)\s*=\s*([\d.]+)", f.read(), re.M))
+        return {k: float(found[k]) for k in ("TARGET_C", "GRACE_S", "BASE", "STEP", "MAX", "HOT_C")}
+    except (OSError, KeyError):
+        return None
+
+
+def _warm(sink, die, load, pwm, room, dt):
+    """Move the heatsink's and the chip's extra warmth on by dt seconds."""
+    power = load + IDLE_POWER
+    loss = LOSS + FAN_LOSS * (pwm / 255) ** 0.8
+    sink += dt * (power - loss * (sink - room)) / SINK
+    return sink, die + (DIE_RISE * power - die) * (1 - math.exp(-dt / DIE_SECONDS))
+
+
+_learned = {}                                            # the last room and heat estimates (for checking)
+
+
+def forecast(hist, pwm=None, rules=None):
+    """[(seconds ahead, degrees)] for the next FORECAST_MINUTES, or None without enough readings."""
+    if not hist:
+        return None
+    now = hist[-1][0]
+    last = [p for p in hist if now - p[0] <= 60 and p[2] is not None]
+    recent = [p for p in last if now - p[0] <= 10]
+    if len(recent) < 2 or now - last[0][0] < 20:
+        return None
+    mean = lambda ps, k: sum(p[k] for p in ps) / len(ps)
+    load = mean(last, 1)                                 # the last minute's load (evens out blips)...
+    if all(p[1] > load + 8 for p in recent) or all(p[1] < load - 8 for p in recent):
+        load = mean(recent, 1)                           # ...unless it has clearly just changed
+    load /= 100
+    pwm = pwm or 0
+    steps, cur = [], None                                # 10-second averages [t, cpu, temp, pwm]
+    for p in hist:
+        if p[2] is None:
+            continue
+        slot = int(p[0] // 10)
+        if cur is None or cur[0] != slot:
+            cur = [slot, 0, 0.0, 0.0, 0.0]
+            steps.append(cur)
+        cur[1] += 1
+        cur[2] += p[1]
+        cur[3] += p[2]
+        cur[4] += p[5] if len(p) > 5 and p[5] is not None else pwm
+    steps = [(c[0] * 10, c[2] / c[1] / 100, c[3] / c[1], c[4] / c[1]) for c in steps]
+    for k in range(len(steps) - 1, 0, -1):               # only since the last gap (restart)
+        if steps[k][0] - steps[k - 1][0] > 60:
+            steps = steps[k:]
+            break
+
+    def replay(room, heat):
+        """The last hour's temperatures as the model has them, for a guess at both."""
+        die = DIE_RISE * (heat * steps[0][1] + IDLE_POWER)
+        sink, out = steps[0][2] - die, []
+        for (t0, *_), (t1, u, _, f) in zip(steps, steps[1:]):
+            for _ in range(2):
+                sink, die = _warm(sink, die, heat * u, f, room, (t1 - t0) / 2)
+            out.append(sink + die)
+        return out
+    # the replay shifts in proportion to each guess, so three replays are enough to solve for the
+    # best pair (least squares; recent readings count most, little data = stay near the usual)
+    base, warmer, hotter = replay(30, 1), replay(31, 1), replay(30, 2)
+    rr, rh, hh, r, q = 2.0, 0.0, 24.0, 0.0, 0.0
+    for m0, m1, m2, (t, _, real, _) in zip(base, warmer, hotter, steps[1:]):
+        wt, dr, dh, miss = math.exp((t - now) / 600), m1 - m0, m2 - m0, real - m0
+        rr, rh, hh = rr + wt * dr * dr, rh + wt * dr * dh, hh + wt * dh * dh
+        r, q = r + wt * dr * miss, q + wt * dh * miss
+    det = rr * hh - rh * rh
+    room = min(45.0, max(10.0, 30 + (r * hh - q * rh) / det))
+    heat = min(1.8, max(0.2, 1 + (q * rr - r * rh) / det))
+    _learned.update(room=room, heat=heat)
+    load *= heat
+    # now run it forward, fan controller and all
+    die = DIE_RISE * (heat * mean(recent, 1) / 100 + IDLE_POWER)
+    sink = mean(recent, 2) - die
+    out, above = [(0, sink + die)], None
+    for t in range(1, FORECAST_MINUTES * 60 + 1):
+        sink, die = _warm(sink, die, load, pwm, room, 1)
+        if rules and t % 5 == 0:
+            c = sink + die
+            if c >= rules["HOT_C"]:
+                pwm = rules["MAX"]
+            elif c <= rules["TARGET_C"]:
+                pwm, above = rules["BASE"], None
+            else:
+                above = t if above is None else above
+                if t - above >= rules["GRACE_S"]:
+                    pwm, above = min(rules["MAX"], pwm + rules["STEP"]), t
+        if t % 10 == 0:
+            out.append((t, sink + die))
+    return out
+
+
 def throttled():
     """Short note if the Pi has been throttled or under-volted, else None."""
     try:
@@ -279,6 +392,8 @@ def _graph(d, box, title, points, lo, hi, unit, future=None):
     d.text((x0 + 22, y0 + 14), title, font=f, fill=0)
     if points:
         txt = "now %.0f%s" % (points[-1][1], unit)
+        if future:
+            txt = "now %.0f%s  →  about %.0f%s" % (points[-1][1], unit, future[-1][1], unit)
         d.text((x1 - 22 - d.textlength(txt, font=f), y0 + 14), txt, font=f, fill=0)
     gx0, gy0, gx1, gy1 = x0 + 22, y0 + 56, x1 - 22, y1 - 44
     end = gx1
@@ -625,7 +740,8 @@ def _draw_overview(w, h):
     gw = (w - 2 * M - gap) / 2
     _graph(d, (M, gtop, M + gw, gtop + gh), "CPU, last hour", [(p[0], p[1]) for p in hist], 0, 100, "%")
     temps = [(p[0], p[2]) for p in hist if p[2] is not None]
-    _graph(d, (M + gw + gap, gtop, w - M, gtop + gh), "Temperature, last hour", temps, 30, 85, "°C")
+    _graph(d, (M + gw + gap, gtop, w - M, gtop + gh), "Temperature, last hour", temps, 30, 85, "°C",
+           forecast(hist, blow[1] if blow else 0, _slow("fan_rules", _fan_rules)))
 
     # --- download | upload panels, each with its own live speed, graph and speed test
     import speedtest

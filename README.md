@@ -321,6 +321,12 @@ screen), so the graphs show the last hour as soon as you open it. While it's sho
 every second with FBInk's fast greyscale refresh (a clean one now and then); services, errors and
 throttling are re-checked every 10 s. Tunables at the top of `health.py`.
 
+**Temperature forecast**: the dashed line after "now" is an estimate of the next 10 minutes if the
+load stays as it is. It's a small heating model (chip, heatsink, fan) fitted to a Pi 5; each time it
+works out from the last hour how warm the room is and how hot the current work runs, and it follows
+`fanctl`'s rules if that's controlling the fan. In tests it was about 1 °C out on average (3 °C at
+worst), best once a load has been running for a minute. Constants are in `health.py`.
+
 **Processes**: swipe left or right on Pi stats for a process list (PID, command, CPU %, memory,
 user; kernel threads left out), with **CPU / Memory / Name / PID** sort buttons at the top. CPU %
 is per core like `top` (a busy multi-threaded process can pass 100%).
