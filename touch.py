@@ -672,7 +672,60 @@ def live_updates():
             time.sleep(2)
 
 
+def spin_fan():
+    """Pi stats' little fan: just the icon, health.FAN_FPS times a second while the overview is
+    showing and the fan is turning. One kept-open ssh session, so it costs very little; it never
+    waits for another push, and checks the page is still up right before each frame."""
+    import fcntl
+    import io
+    pause = os.path.join(render.OUT_DIR, ".pause")
+    showing = lambda: (show.current_screen() == "stats" and health.view()["page"] == "overview"
+                       and not reminders.alert_active() and not menu.is_open() and not paused(pause))
+    kin = None
+    while True:
+        wait = 1.0
+        try:
+            at, blow = health._spin["at"], None
+            if at and showing():
+                blow = health.fan()
+            if blow and blow[0]:
+                wait = 1.0 / health.FAN_FPS
+                if kin is None:
+                    ip, _ = kindle.address()
+                    if not ip:
+                        raise OSError("Kindle not reachable")
+                    kin = doom.Kindle(ip)
+                x, y, r = at
+                icon = health.fan_icon(r, blow[0])
+                if render.dark_mode():
+                    icon = icon.point(lambda v: 255 - v)
+                if render.ROTATE:
+                    icon = icon.rotate(render.ROTATE_DEGREES, expand=True)
+                buf = io.BytesIO()
+                icon.save(buf, "PNG")
+                px, py = doom.panel_xy((x, y, x + 2 * r, y + 2 * r), show.canvas_size())
+                with open(os.path.join(render.OUT_DIR, ".push.lock"), "w") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:                      # a screen is being sent: skip this frame
+                        time.sleep(0.05)
+                        continue
+                    if showing() and not kin.show(buf.getvalue(), px, py, "GL16"):
+                        raise OSError("the connection closed")
+            elif kin:
+                kin.close()
+                kin = None
+        except Exception as e:
+            log("fan icon: %s" % e)
+            if kin:
+                kin.proc.kill()
+                kin = None
+            wait = 5
+        time.sleep(wait)
+
+
 def main():
+    threading.Thread(target=spin_fan, daemon=True).start()
     threading.Thread(target=live_updates, daemon=True).start()
     device, waiting = None, False
     while True:

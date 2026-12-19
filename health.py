@@ -94,7 +94,8 @@ def record():
     dt = max(0.1, t1 - t0)
     down, up = max(0, rx1 - rx0) * 8 / dt, max(0, tx1 - tx0) * 8 / dt   # bits per second
     _state.update(cpu=cpu_now, net=net_now, use=use)
-    hist.append([round(now, 1), round(use.get("cpu", 0.0), 1), temperature(), round(down), round(up)])
+    hist.append([round(now, 1), round(use.get("cpu", 0.0), 1), temperature(), round(down), round(up),
+                 (fan() or (0, None))[1]])             # (fan PWM, or None: used by the forecast)
     while hist and now - hist[0][0] > HISTORY_MINUTES * 60:
         hist.pop(0)
     if now - _state["saved"] >= SAVE_SECONDS:
@@ -158,28 +159,38 @@ def fan():
         return None
 
 
-_spin = {"angle": 0.0}
+FAN_FPS = 3                 # the little fan on the Fan card is redrawn this often by touch.py
+_spin = {"angle": 0.0, "at": None}                       # at: where the icon is (canvas x, y, radius)
 
 
-def _fan_icon(img, cx, cy, r, rpm):
-    """A little fan that turns a bit on every redraw, further the faster the real one spins.
-    (At one redraw a second, steps past half a blade gap, 36 degrees, would look backwards.)"""
+def fan_icon(r, rpm):
+    """The little fan, 2r x 2r. It turns a bit every time it's drawn, and the blades leave a
+    fading trail: the faster the real fan, the longer the blur (none when it's stopped).
+    (Steps past half a blade gap, 36 degrees, would look like it's going backwards.)"""
+    fast = min(1, (rpm or 0) / 8000)
     if rpm:
-        _spin["angle"] = (_spin["angle"] + 12 + 20 * min(1, rpm / 8000)) % 360
+        _spin["angle"] = (_spin["angle"] + 10 + 18 * fast) % 360
     k = 4                                                  # drawn 4x bigger, then shrunk: smooth edges
     c, big = r * k, Image.new("L", (2 * r * k, 2 * r * k), 255)
     d = ImageDraw.Draw(big)
-    d.ellipse((k, k, 2 * c - k, 2 * c - k), outline=0, width=2 * k)
     at = lambda deg, rad: (c + rad * c * math.cos(math.radians(deg)), c + rad * c * math.sin(math.radians(deg)))
-    for b in range(5):
-        a = _spin["angle"] + b * 72
-        lead = [at(a + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(7)]      # swept-back blade
-        trail = [at(a + 44 + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(6, -1, -1)]
-        tip = [at(a + 30 + 44 * t / 6, 0.82) for t in range(1, 6)]
-        d.polygon(lead + tip + trail, fill=0)
+
+    def blades(angle, fill):
+        for b in range(5):
+            a = angle + b * 72
+            lead = [at(a + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(7)]      # swept-back blade
+            trail = [at(a + 36 + 30 * t / 6, 0.2 + 0.62 * t / 6) for t in range(6, -1, -1)]
+            tip = [at(a + 30 + 36 * t / 6, 0.82) for t in range(1, 6)]
+            d.polygon(lead + tip + trail, fill=fill)
+    copies = 8 if rpm else 0
+    for i in range(copies, 0, -1):                         # the trail: faintest and furthest back first
+        back = i / copies
+        blades(_spin["angle"] - 70 * fast * back, int(60 + 165 * back))
+    blades(_spin["angle"], 0)
+    d.ellipse((k, k, 2 * c - k, 2 * c - k), outline=0, width=2 * k)
     d.ellipse((c * 0.72, c * 0.72, c * 1.28, c * 1.28), fill=255)
     d.ellipse((c * 0.8, c * 0.8, c * 1.2, c * 1.2), fill=0)
-    img.paste(big.resize((2 * r, 2 * r), Image.LANCZOS), (int(cx - r), int(cy - r)))
+    return big.resize((2 * r, 2 * r), Image.LANCZOS)
 
 
 def throttled():
@@ -255,9 +266,10 @@ def _card(d, box, title, value, sub, frac):
             d.rounded_rectangle((bx0, by, bx0 + (bx1 - bx0) * min(1, frac), by + 18), radius=9, fill=0)
 
 
-def _graph(d, box, title, points, lo, hi, unit):
+def _graph(d, box, title, points, lo, hi, unit, future=None):
     """points: [(time, value)]. Time runs left to right over the last HISTORY_MINUTES with
-    "now" at the right edge, so whatever has been collected so far is plotted where it belongs."""
+    "now" at the right edge, so whatever has been collected so far is plotted where it belongs.
+    future: [(seconds ahead, value)], an estimate: "now" moves left and it's drawn dashed after it."""
     x0, y0, x1, y1 = box
     d.rounded_rectangle(box, radius=20, outline=0, width=3)
     f = render.ui_font(26, "semibold")
@@ -266,11 +278,14 @@ def _graph(d, box, title, points, lo, hi, unit):
         txt = "now %.0f%s" % (points[-1][1], unit)
         d.text((x1 - 22 - d.textlength(txt, font=f), y0 + 14), txt, font=f, fill=0)
     gx0, gy0, gx1, gy1 = x0 + 22, y0 + 56, x1 - 22, y1 - 44
+    end = gx1
+    if future:
+        gx1 = gx0 + (gx1 - gx0) * 0.72                    # the rest is the future, on its own scale
     for frac in (0.5,):                                   # dotted middle line
         y = gy1 - (gy1 - gy0) * frac
-        for x in range(int(gx0), int(gx1), 14):
+        for x in range(int(gx0), int(end), 14):
             d.line((x, y, x + 6, y), fill=150, width=1)
-    d.line((gx0, gy1, gx1, gy1), fill=0, width=2)
+    d.line((gx0, gy1, end, gy1), fill=0, width=2)
     now, span = time.time(), HISTORY_MINUTES * 60
     pts = [(gx1 - (gx1 - gx0) * min(span, now - t) / span,
             gy1 - (gy1 - gy0) * (min(hi, max(lo, v)) - lo) / (hi - lo)) for t, v in points]
@@ -281,10 +296,36 @@ def _graph(d, box, title, points, lo, hi, unit):
         x, y = pts[-1]
         d.ellipse((x - 6, y - 6, x + 6, y + 6), fill=0)  # the latest reading
     small = render.ui_font(20)
+    if future and pts:
+        d.line((gx1, gy0 - 4, gx1, gy1), fill=120, width=2)
+        ahead = future[-1][0]
+        fut = [pts[-1]] + [(gx1 + (end - gx1) * t / ahead,
+                            gy1 - (gy1 - gy0) * (min(hi, max(lo, v)) - lo) / (hi - lo)) for t, v in future[1:]]
+        _dashed(d, fut, 14, 9)
+        x, y = fut[-1]
+        d.ellipse((x - 6, y - 6, x + 6, y + 6), fill=255, outline=0, width=3)   # hollow: not a reading
+        txt = "+%d min" % (ahead / 60)
+        d.text((end - d.textlength(txt, font=small), gy1 + 8), txt, font=small, fill=0)
     d.text((gx0, gy1 + 8), "%d min ago" % HISTORY_MINUTES, font=small, fill=0)
     d.text((gx1 - d.textlength("now", font=small), gy1 + 8), "now", font=small, fill=0)
     mid = "%d min" % (HISTORY_MINUTES // 2)
     d.text(((gx0 + gx1 - d.textlength(mid, font=small)) / 2, gy1 + 8), mid, font=small, fill=0)
+
+
+def _dashed(d, pts, on, off):
+    """A dashed line through pts (dash lengths in pixels, carried on round corners)."""
+    left, drawing = on, True
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        length, pos = math.hypot(bx - ax, by - ay), 0.0
+        while length - pos > 1e-6:
+            step = min(left, length - pos)
+            at = lambda q: (ax + (bx - ax) * q / length, ay + (by - ay) * q / length)
+            if drawing:
+                d.line((at(pos), at(pos + step)), fill=0, width=4)
+            pos, left = pos + step, left - step
+            if left <= 1e-6:
+                drawing = not drawing
+                left = on if drawing else off
 
 
 def hit(cx, cy):
@@ -568,7 +609,9 @@ def _draw_overview(w, h):
         sub = "off" if not pwm else "NOT SPINNING!" if not rpm else "rpm  ·  PWM %.0f%%" % (100 * pwm / 255)
         fbox = boxes.pop(2)
         _card(d, fbox, "Fan", "%d" % rpm, sub, pwm / 255)
-        _fan_icon(img, fbox[2] - 38, fbox[1] + 37, 25, rpm)
+        r = 27
+        _spin["at"] = (int(fbox[2]) - 11 - 2 * r, int(fbox[1]) + 10, r)
+        img.paste(fan_icon(r, rpm), _spin["at"][:2])
     _card(d, boxes[2], "Memory", "%.0f%%" % (100 * used / total),
           "%.1f of %.0f GB" % (used / 2 ** 30, total / 2 ** 30), used / total)
     _card(d, boxes[3], "Disk", "%.0f%%" % (100 * du.used / du.total),

@@ -228,7 +228,7 @@ class Kindle:
 
     LOOP = ("export PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH; "
             "while read n x y wave; do head -c $n > %s; "
-            "case $wave in FULL) f='-c -f';; A2) f='-W A2';; DU) f='-W DU';; GC16) f='-W GC16';; *) f='';; esac; "
+            "case $wave in FULL) f='-c -f';; A2) f='-W A2';; DU) f='-W DU';; GC16) f='-W GC16';; GL16) f='-W GL16';; *) f='';; esac; "
             "%s -q $f -g file=%s,x=$x,y=$y >/dev/null 2>&1; echo ok; done" % (REMOTE, FBINK, REMOTE))
 
     def __init__(self, ip):
