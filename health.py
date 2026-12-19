@@ -7,6 +7,7 @@ errors logged in the last hour. Everything comes from /proc, /sys and systemd, n
 to install. While it's on screen, touch.py redraws it every REFRESH_SECONDS.
 """
 
+import glob
 import json
 import os
 import shutil
@@ -130,6 +131,32 @@ def temperature():
         return None
 
 
+def _fan_dir():
+    """The fan's folder in /sys (its number can change between boots), or None."""
+    for d in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            with open(os.path.join(d, "name")) as f:
+                if f.read().strip() == "pwmfan":
+                    return d
+        except OSError:
+            pass
+    return None
+
+
+def fan():
+    """(rpm, PWM 0-255) of the Pi's fan, or None if there isn't one."""
+    d = _slow("fan_dir", _fan_dir)
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, "fan1_input")) as f:
+            rpm = int(f.read())
+        with open(os.path.join(d, "pwm1")) as f:
+            return rpm, int(f.read())
+    except (OSError, ValueError):
+        return None
+
+
 def throttled():
     """Short note if the Pi has been throttled or under-volted, else None."""
     try:
@@ -192,7 +219,10 @@ def _card(d, box, title, value, sub, frac):
     d.rounded_rectangle(box, radius=20, outline=0, width=3)
     d.text((x0 + 22, y0 + 16), title, font=render.ui_font(28, "semibold"), fill=0)
     d.text((x0 + 22, y0 + 52), value, font=render.ui_font(72, "bold"), fill=0)
-    d.text((x0 + 22, y1 - 82), sub, font=render.ui_font(26), fill=0)
+    size = 26
+    while size > 16 and d.textlength(sub, font=render.ui_font(size)) > x1 - x0 - 44:
+        size -= 1
+    d.text((x0 + 22, y1 - 82), sub, font=render.ui_font(size), fill=0)
     if frac is not None:                                   # usage bar along the bottom
         bx0, bx1, by = x0 + 22, x1 - 22, y1 - 40
         d.rounded_rectangle((bx0, by, bx1, by + 18), radius=9, outline=0, width=2)
@@ -487,9 +517,11 @@ def _draw_overview(w, h):
 
     # --- cards
     top, ch, gap = 150, 230, 20
-    cw = (w - 2 * M - 3 * gap) / 4
+    blow = fan()                                       # a fifth card if the Pi has a fan
+    n_cards = 5 if blow else 4
+    cw = (w - 2 * M - (n_cards - 1) * gap) / n_cards
     cores = sorted((k_ for k_ in use if k_ != "cpu"), key=lambda k_: int(k_[3:]))
-    boxes = [(M + i * (cw + gap), top, M + i * (cw + gap) + cw, top + ch) for i in range(4)]
+    boxes = [(M + i * (cw + gap), top, M + i * (cw + gap) + cw, top + ch) for i in range(n_cards)]
     _card(d, boxes[0], "CPU", "%.0f%%" % cpu, "", None)
     cf = render.ui_font(26)
     cores_label = "%d cores" % len(cores)
@@ -506,6 +538,10 @@ def _draw_overview(w, h):
     _card(d, boxes[1], "Temperature", "%.0f°C" % temp if temp else "?",
           note or ("cool" if temp and temp < 60 else "warm" if temp and temp < 75 else "hot"),
           (temp or 0) / 85)
+    if blow:
+        rpm, pwm = blow
+        sub = "off" if not pwm else "NOT SPINNING!" if not rpm else "rpm  ·  PWM %.0f%%" % (100 * pwm / 255)
+        _card(d, boxes.pop(2), "Fan", "%d" % rpm, sub, pwm / 255)
     _card(d, boxes[2], "Memory", "%.0f%%" % (100 * used / total),
           "%.1f of %.0f GB" % (used / 2 ** 30, total / 2 ** 30), used / total)
     _card(d, boxes[3], "Disk", "%.0f%%" % (100 * du.used / du.total),
